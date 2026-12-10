@@ -29,11 +29,18 @@ STALL_TICKS = const(2)
 STALL_POLLS = const(10)
 POLL_MS = const(50)
 
+SERVO_ID = const(1)
+SERVO_BAUD = const(1_000_000)
+# Baud rates the XL330 supports, the target first so a servo that is
+# already set up is found on the first ping.
+SCAN_BAUDS = (SERVO_BAUD, 57600, 115200, 2_000_000, 3_000_000,
+              4_000_000, 4_500_000, 9600)
+
 
 class Disc(Dynamixel):
 
     def __init__(self, uart):
-        super().__init__(uart, model=DynamixelModel.XL330_M288, id=1)
+        super().__init__(uart, model=DynamixelModel.XL330_M288, id=SERVO_ID)
         self._ismoving = False
         self._iserror = False
         self._istimeout = False
@@ -57,6 +64,10 @@ class Disc(Dynamixel):
         try:
             self._setup_servo()
             self._ready = True
+            # ERROR is only cleared here, once the servo has been found
+            # and set up, so it stays set across failed retries.
+            self._iserror = False
+            self._report()
         except Exception:
             self._ready = False
             self._iserror = True
@@ -67,11 +78,40 @@ class Disc(Dynamixel):
 
         Raises if the servo does not answer.
         """
+        self._scan()
         self.torque_enabled = False
         self.operating_mode = 5  # current-based position control
         self.speed = VEL_DEFAULT
         self.torque = TRQ_DEFAULT
         self.target_pos = self.present_position
+
+    def _scan(self):
+        """Find the servo at any baud rate and ID, then set it to SERVO_ID
+        at SERVO_BAUD. Raises if no servo answers.
+        """
+        found = None
+        for bps in SCAN_BAUDS:
+            try:
+                if self.ping(bps):  # broadcast ping, so any ID answers
+                    found = bps
+                    break
+            except Exception:
+                pass  # the UART may not support this rate
+        if found is None:
+            self._connector.init(baudrate=SERVO_BAUD, bits=8, parity=None, stop=1)
+            self.id = SERVO_ID
+            raise RuntimeError("Servo not found")
+
+        if self.id == SERVO_ID and found == SERVO_BAUD:
+            return
+        # ID and baud rate are in EEPROM, which needs torque off.
+        self.torque_enabled = False
+        if self.id != SERVO_ID:
+            self.motor_id = SERVO_ID
+        if found != SERVO_BAUD:
+            self.baudrate = SERVO_BAUD  # also switches the UART
+        if not self.ping(SERVO_BAUD, SERVO_ID):
+            raise RuntimeError("Servo did not answer after setup")
 
     @property
     def is_moving(self) -> bool:
@@ -164,7 +204,6 @@ class Disc(Dynamixel):
         self._gen += 1
         # Set before the task runs, so a second request is refused at once.
         self._ismoving = True
-        self._iserror = False
         self._report()
         self._task = asyncio.create_task(coro)
 
