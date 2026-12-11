@@ -31,10 +31,6 @@ POLL_MS = const(50)
 
 SERVO_ID = const(1)
 SERVO_BAUD = const(1_000_000)
-# Baud rates the XL330 supports, the target first so a servo that is
-# already set up is found on the first ping.
-SCAN_BAUDS = (SERVO_BAUD, 57600, 115200, 2_000_000, 3_000_000,
-              4_000_000, 4_500_000, 9600)
 
 
 class Disc(Dynamixel):
@@ -89,29 +85,17 @@ class Disc(Dynamixel):
         """Find the servo at any baud rate and ID, then set it to SERVO_ID
         at SERVO_BAUD. Raises if no servo answers.
         """
-        found = None
-        for bps in SCAN_BAUDS:
-            try:
-                if self.ping(bps):  # broadcast ping, so any ID answers
-                    found = bps
-                    break
-            except Exception:
-                pass  # the UART may not support this rate
-        if found is None:
-            self._connector.init(baudrate=SERVO_BAUD, bits=8, parity=None, stop=1)
-            self.id = SERVO_ID
+        # Broadcast ping, so any ID answers. A servo found at another rate
+        # is switched to SERVO_BAUD; the UART is left at SERVO_BAUD either way.
+        if self.scan(baudrate=SERVO_BAUD) is None:
+            self.id = SERVO_ID  # the failed broadcast ping left it at 254
             raise RuntimeError("Servo not found")
 
-        if self.id == SERVO_ID and found == SERVO_BAUD:
-            return
-        # ID and baud rate are in EEPROM, which needs torque off.
-        self.torque_enabled = False
         if self.id != SERVO_ID:
-            self.motor_id = SERVO_ID
-        if found != SERVO_BAUD:
-            self.baudrate = SERVO_BAUD  # also switches the UART
-        if not self.ping(SERVO_BAUD, SERVO_ID):
-            raise RuntimeError("Servo did not answer after setup")
+            self.motor_id = SERVO_ID  # the lib turns torque off for the write
+            # Writes do not raise on failure, so check the servo answers.
+            if not self.ping(SERVO_BAUD, SERVO_ID):
+                raise RuntimeError("Servo did not answer after setup")
 
     @property
     def is_moving(self) -> bool:
@@ -132,12 +116,9 @@ class Disc(Dynamixel):
 
     @torque.setter
     def torque(self, val):
-        val = max(0, min(val, TRQ_LIM))
-        temp = self.torque_enabled
-        self.torque_enabled = False
-        self.current_limit = val << 2
-        # Do not switch the motor on if the host disabled it.
-        self.torque_enabled = temp
+        # Current Limit is in EEPROM. The lib turns torque off for the write
+        # and back on only if it was on, so a disabled motor stays off.
+        self.current_limit = max(0, min(val, TRQ_LIM)) << 2
 
     @property
     def speed(self):
